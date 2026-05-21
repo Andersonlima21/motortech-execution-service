@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: execution-config
+  namespace: motortech-execution
+data:
+  APP_ENV: "production"
+  APP_DEBUG: "false"
+  APP_URL: "https://api.motortech.local/execution"
+  LOG_CHANNEL: "stderr"
+  LOG_LEVEL: "info"
+  DB_CONNECTION: "pgsql"
+  DB_PORT: "5432"
+  DB_DATABASE: "motortech_execution"
+  DB_SSLMODE: "require"
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_VHOST: "/"
+  RABBITMQ_EXCHANGE: "motortech.saga"

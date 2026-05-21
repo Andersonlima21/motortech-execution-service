@@ -1,0 +1,443 @@
+openapi: 3.0.3
+info:
+  title: MotorTech Execution Service API
+  description: |
+    Microsserviço de execução (Execution) da plataforma MotorTech — Tech Challenge Fase 4.
+
+    Responsável por:
+    - Manter a **fila de execução** das Ordens de Serviço aprovadas/pagas.
+    - Registrar o **diagnóstico** e o **reparo** realizados pelos mecânicos.
+    - **Finalizar** a execução de uma OS.
+
+    ## Contexto da Saga
+    Este serviço participa da **Saga de Ordem de Serviço** orquestrada pelo OS Service.
+    Após a confirmação do pagamento, o comando `saga.execution.start` é consumido via
+    RabbitMQ e a OS entra na fila de execução. Ao finalizar, o serviço publica
+    `saga.execution.completed`.
+
+    Persistência: PostgreSQL.
+  version: 1.0.0
+  contact:
+    name: Equipe MotorTech
+    url: https://github.com/Andersonlima21
+
+servers:
+  - url: http://localhost:8082
+    description: Desenvolvimento local (Execution Service)
+
+tags:
+  - name: Health
+    description: Verificação de saúde do serviço
+  - name: Fila
+    description: Fila de execução das Ordens de Serviço
+  - name: Execução
+    description: Diagnóstico, reparo e finalização
+
+paths:
+  /api/health:
+    get:
+      tags: [Health]
+      summary: Health check do serviço
+      description: |
+        Retorna o estado das dependências do Execution Service: PostgreSQL e RabbitMQ.
+      operationId: executionHealth
+      responses:
+        '200':
+          description: Estado das dependências
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+
+  /api/execution/fila:
+    get:
+      tags: [Fila]
+      summary: Listar a fila de execução
+      description: |
+        Retorna as Ordens de Serviço na fila de execução que ainda não foram
+        finalizadas nem canceladas, ordenadas por prioridade (menor primeiro)
+        e, em seguida, por data de entrada.
+      operationId: listarFila
+      responses:
+        '200':
+          description: Itens da fila de execução
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FilaExecucao'
+
+  /api/execution/{osId}:
+    get:
+      tags: [Fila]
+      summary: Buscar item da fila por OS
+      description: Retorna o registro da fila de execução associado a uma Ordem de Serviço.
+      operationId: showFilaExecucao
+      parameters:
+        - $ref: '#/components/parameters/OsId'
+      responses:
+        '200':
+          description: Item da fila encontrado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: '#/components/schemas/FilaExecucao'
+        '404':
+          description: OS não está na fila de execução
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/execution/{osId}/diagnostico:
+    post:
+      tags: [Execução]
+      summary: Registrar diagnóstico
+      description: |
+        Registra o diagnóstico de uma OS que está na fila de execução. A OS
+        passa para o status `EM_DIAGNOSTICO` e um evento `DIAGNOSTICO_REGISTRADO`
+        é gerado na trilha interna.
+      operationId: registrarDiagnostico
+      parameters:
+        - $ref: '#/components/parameters/OsId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiagnosticoInput'
+      responses:
+        '201':
+          description: Diagnóstico registrado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: '#/components/schemas/Diagnostico'
+        '404':
+          description: OS não encontrada na fila de execução
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Erro de validação do payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+
+  /api/execution/{osId}/reparo:
+    post:
+      tags: [Execução]
+      summary: Registrar reparo
+      description: |
+        Inicia o reparo de uma OS que está na fila de execução. A OS passa para
+        o status `EM_REPARO` e um evento `REPARO_INICIADO` é gerado na trilha interna.
+      operationId: registrarReparo
+      parameters:
+        - $ref: '#/components/parameters/OsId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReparoInput'
+      responses:
+        '201':
+          description: Reparo registrado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: '#/components/schemas/Reparo'
+        '404':
+          description: OS não encontrada na fila de execução
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Erro de validação do payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+
+  /api/execution/{osId}/finalizar:
+    post:
+      tags: [Execução]
+      summary: Finalizar execução
+      description: |
+        Finaliza a execução de uma OS. A OS passa para o status `FINALIZADA`,
+        os reparos em andamento são fechados e o serviço publica
+        `saga.execution.completed` na fila da Saga. Se a OS já estiver finalizada,
+        o registro atual é retornado sem alteração.
+      operationId: finalizarExecucao
+      parameters:
+        - $ref: '#/components/parameters/OsId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FinalizarInput'
+      responses:
+        '200':
+          description: Execução finalizada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    $ref: '#/components/schemas/FilaExecucao'
+        '404':
+          description: OS não encontrada na fila de execução
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: Erro de validação do payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+
+components:
+  parameters:
+    OsId:
+      name: osId
+      in: path
+      required: true
+      description: Identificador da Ordem de Serviço.
+      schema:
+        type: integer
+        example: 42
+
+  schemas:
+    HealthStatus:
+      type: object
+      properties:
+        service:
+          type: string
+          example: "execution-service"
+        postgres:
+          type: string
+          description: Estado da conexão PostgreSQL (`ok`, `unknown` ou `error: ...`).
+          example: "ok"
+        rabbitmq:
+          type: string
+          example: "configured"
+
+    FilaExecucao:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 7
+        os_id:
+          type: integer
+          example: 42
+        saga_id:
+          type: string
+          nullable: true
+          example: "9b2f7c1e-1d3a-4f2b-8c5e-2a1b0c9d8e7f"
+        orcamento_id:
+          type: string
+          nullable: true
+          example: "665f1a2b3c4d5e6f7a8b9c0d"
+        status:
+          type: string
+          enum: [AGUARDANDO, EM_DIAGNOSTICO, EM_REPARO, FINALIZADA, CANCELADA]
+          example: "AGUARDANDO"
+        prioridade:
+          type: integer
+          description: Prioridade na fila (menor é mais prioritário).
+          example: 5
+        entrada_em:
+          type: string
+          format: date-time
+          nullable: true
+        inicio_em:
+          type: string
+          format: date-time
+          nullable: true
+        fim_em:
+          type: string
+          format: date-time
+          nullable: true
+        servicos:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        insumos:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        observacoes:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    DiagnosticoInput:
+      type: object
+      required: [descricao]
+      properties:
+        mecanico:
+          type: string
+          nullable: true
+          description: Nome do mecânico responsável.
+          example: "Carlos Mendes"
+        descricao:
+          type: string
+          description: Descrição do diagnóstico realizado.
+          example: "Correia dentada gasta e tensor com folga."
+        itens_identificados:
+          type: array
+          nullable: true
+          description: Itens identificados durante o diagnóstico.
+          items:
+            type: object
+            additionalProperties: true
+
+    Diagnostico:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 3
+        fila_execucao_id:
+          type: integer
+          example: 7
+        os_id:
+          type: integer
+          example: 42
+        mecanico:
+          type: string
+          nullable: true
+          example: "Carlos Mendes"
+        descricao:
+          type: string
+          example: "Correia dentada gasta e tensor com folga."
+        itens_identificados:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        realizado_em:
+          type: string
+          format: date-time
+
+    ReparoInput:
+      type: object
+      required: [descricao]
+      properties:
+        mecanico:
+          type: string
+          nullable: true
+          description: Nome do mecânico responsável.
+          example: "Carlos Mendes"
+        descricao:
+          type: string
+          description: Descrição do reparo a ser executado.
+          example: "Substituição da correia dentada e do tensor."
+
+    Reparo:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 2
+        fila_execucao_id:
+          type: integer
+          example: 7
+        os_id:
+          type: integer
+          example: 42
+        mecanico:
+          type: string
+          nullable: true
+          example: "Carlos Mendes"
+        descricao:
+          type: string
+          example: "Substituição da correia dentada e do tensor."
+        status:
+          type: string
+          enum: [EM_ANDAMENTO, FINALIZADO]
+          example: "EM_ANDAMENTO"
+        inicio_em:
+          type: string
+          format: date-time
+        fim_em:
+          type: string
+          format: date-time
+          nullable: true
+
+    FinalizarInput:
+      type: object
+      properties:
+        observacoes:
+          type: string
+          nullable: true
+          description: Observações finais sobre a execução.
+          example: "Reparo concluído e veículo testado."
+
+    Error:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        message:
+          type: string
+          example: "OS nao esta na fila de execucao"
+
+    ValidationError:
+      type: object
+      properties:
+        message:
+          type: string
+          example: "The given data was invalid."
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+          example:
+            descricao: ["The descricao field is required."]
